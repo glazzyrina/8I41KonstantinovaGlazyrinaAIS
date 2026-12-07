@@ -6,8 +6,11 @@ from typing import Dict, Any
 from fastapi import FastAPI
 from aiokafka import AIOKafkaConsumer
 
+from observability import init_fastapi_observability
+
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092")
 KAFKA_TOPIC = "orders-events"
+
 
 class AnalyticsStorage:
     def __init__(self):
@@ -41,9 +44,11 @@ class AnalyticsStorage:
                 if self.status_counts["CREATED"] > 0:
                     self.status_counts["CREATED"] -= 1
 
+
 analytics_storage = AnalyticsStorage()
 
-async def kafka_analytics_consumer_worker():
+
+async def kafka_analytics_consumer_worker(logger):
     consumer = None
     while True:
         try:
@@ -54,34 +59,40 @@ async def kafka_analytics_consumer_worker():
                 auto_offset_reset="earliest"
             )
             await consumer.start()
-            print("Successfully connected Analytics Consumer to Kafka")
+            logger.info("Successfully connected Analytics Consumer to Kafka")
             break
         except Exception as e:
-            print(f"Analytics waiting for Kafka network... ({e})")
+            logger.error(f"Analytics waiting for Kafka network... ({e})")
             if consumer:
                 await consumer.stop()
             await asyncio.sleep(5)
 
     try:
         async for message in consumer:
-            event_data = json.loads(message.value.decode('utf-8'))
+            event_data = json.loads(message.value.decode("utf-8"))
             analytics_storage.process_event(event_data)
+            logger.info(f"Analytics processed event {event_data.get('event_type')} for order {event_data.get('order_id')}")
     except asyncio.CancelledError:
         pass
     finally:
         if consumer:
             await consumer.stop()
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    consumer_task = asyncio.create_task(kafka_analytics_consumer_worker())
+    consumer_task = asyncio.create_task(kafka_analytics_consumer_worker(logger))
     yield
     consumer_task.cancel()
 
+
 app = FastAPI(title="Analytics Service (CQRS/ES)", lifespan=lifespan)
+logger, tracer = init_fastapi_observability(app, "analytics")
+
 
 @app.get("/analytics/summary")
 async def get_analytics_summary():
+    logger.info("Requested analytics summary")
     return {
         "total_orders": analytics_storage.total_orders_count,
         "total_paid_amount": analytics_storage.total_paid_amount,

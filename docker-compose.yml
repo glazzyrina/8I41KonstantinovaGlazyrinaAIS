@@ -25,6 +25,9 @@ services:
       - consul
     networks:
       - main_network
+    volumes:
+      - ./observability.py:/app/observability.py
+
 
   # Первый инстанс каталога товаров
   catalog-1:
@@ -39,6 +42,8 @@ services:
       - consul
     networks:
       - main_network
+    volumes:
+      - ./observability.py:/app/observability.py
 
   # Второй инстанс каталога товаров
   catalog-2:
@@ -53,6 +58,8 @@ services:
       - consul
     networks:
       - main_network
+    volumes:
+      - ./observability.py:/app/observability.py
 
   # Микросервис заказов
   order-service:
@@ -69,8 +76,12 @@ services:
     depends_on:
       - rabbitmq
       - kafka
+      - payment-service
+      - jaeger
     networks:
       - main_network
+    volumes:
+      - ./observability.py:/app/observability.py
 
   # Центральный API Gateway (JWT validation + Rate Limiting)
   api-gateway:
@@ -89,14 +100,24 @@ services:
       - order-service
     networks:
       - main_network
+    volumes:
+      - ./observability.py:/app/observability.py
 
+
+  # Микросервис оплаты (gRPC + Prometheus metrics на порту 8001)
   payment-service:
     build: ./payment_service
     container_name: payment-service
+    ports:
+      - "8001:8001"
     environment:
       - PYTHONUNBUFFERED=1
+    depends_on:
+      - jaeger
     networks:
       - main_network
+    volumes:
+      - ./observability.py:/app/observability.py
 
   notification-service:
     build: ./notification_service
@@ -107,6 +128,8 @@ services:
       - rabbitmq
     networks:
       - main_network
+    volumes:
+      - ./observability.py:/app/observability.py
 
   zookeeper:
     image: confluentinc/cp-zookeeper:7.3.0
@@ -162,6 +185,8 @@ services:
       - kafka
     networks:
       - main_network
+    volumes:
+      - ./observability.py:/app/observability.py
 
   graphql-gateway:
     build:
@@ -202,6 +227,70 @@ services:
       - rabbitmq_data:/var/lib/rabbitmq
     networks:
       - main_network
+  
+  # Централизованное хранилище логов Loki
+  loki:
+    image: grafana/loki:2.9.0
+    container_name: loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    networks:
+      - main_network
+
+  # Агент сбора логов Promtail
+  promtail:
+    image: grafana/promtail:2.9.0
+    container_name: promtail
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./promtail-config.yml:/etc/promtail/config.yml
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+    networks:
+      - main_network
+
+  # Распределенная трассировка Jaeger (UI + OTLP HTTP)
+  jaeger:
+    image: jaegertracing/all-in-one:1.50
+    container_name: jaeger
+    ports:
+      - "16686:16686" # Web UI Jaeger
+      - "4318:4318"   # Прием трейсов по OTLP HTTP
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    networks:
+      - main_network
+
+  # Сбор метрик Prometheus
+  prometheus:
+    image: prom/prometheus:v2.47.0
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - main_network
+
+  # Визуализация метрик, логов и трейсов Grafana
+  grafana:
+    image: grafana/grafana:10.1.0
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    depends_on:
+      - prometheus
+      - loki
+      - jaeger
+    networks:
+      - main_network
+
 
 volumes:
   rabbitmq_data:

@@ -1,0 +1,31 @@
+global:
+  scrape_interval: 5s # Собираем метрики каждые 5 секунд
+
+scrape_configs:
+  - job_name: 'api-gateway'
+    static_configs:
+      - targets: ['api-gateway:8000']
+
+  - job_name: 'auth-service'
+    static_configs:
+      - targets: ['auth:8000']
+
+  - job_name: 'catalog-service'
+    static_configs:
+      - targets: ['catalog-1:8000', 'catalog-2:8000']
+
+  - job_name: 'order-service'
+    static_configs:
+      - targets: ['order-service:8000']
+
+  - job_name: 'payment-service'
+    static_configs:
+      - targets: ['payment-service:8001']
+
+  - job_name: 'notification-service'
+    static_configs:
+      - targets: ['notification-service:8000']
+
+  - job_name: 'analytics-service'
+    static_configs:
+      - targets: ['analytics_service:8000']
