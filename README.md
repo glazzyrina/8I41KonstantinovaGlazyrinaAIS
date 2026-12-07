@@ -83,8 +83,8 @@ docker run --rm -i --network 8i41konstantinovaglazyrinaais_main_network -v "${PW
 ### Результаты нагрузочного тестирования и выводы
 
 #### Графики метрик в Grafana и итоговый отчёт k6:
-![Графики нагрузки в Grafana](images/grafana_load_test.png)
-![Итоговая таблица k6](images/k6_summary.png)
+![Графики нагрузки в Grafana](images/grafana_load_test.jpg)
+![Итоговая таблица k6](images/k6_summary.jpg)
 
 * **Общее количество запросов:** `6415` за 2 минуты
 * **Средний RPS:** `53.19 req/s` (пиковый RPS на API Gateway — `~63 req/s`)
