@@ -1,6 +1,7 @@
 import os
 import time
 import itertools
+from contextlib import asynccontextmanager
 from typing import Dict, List, Tuple
 import jwt
 import httpx
@@ -19,16 +20,41 @@ LOGIN_LIMIT = int(os.getenv("LOGIN_LIMIT", "100000"))
 rate_limit_store: Dict[Tuple[str, str], List[float]] = {}
 
 AUTH_SERVICE_URL = "http://auth:8000"
-CATALOG_INSTANCES = itertools.cycle(["http://catalog-1:8000", "http://catalog-2:8000"])
+CATALOG_URLS = ["http://catalog-1:8000", "http://catalog-2:8000"]
+CATALOG_INSTANCES = itertools.cycle(CATALOG_URLS)
+CATALOG_UNHEALTHY_UNTIL: Dict[str, float] = {}
 ORDER_SERVICE_URL = "http://order-service:8000"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(10.0, connect=0.2),
+        limits=httpx.Limits(max_connections=300, max_keepalive_connections=100)
+    )
+    yield
+    await app.state.http_client.aclose()
+
 
 app = FastAPI(
     title="API Gateway",
     version="1.0.0",
-    description="Центральный шлюз безопасности: JWT-аутентификация, Rate Limiting и проксирование"
+    description="Центральный шлюз безопасности: JWT-аутентификация, Rate Limiting и проксирование",
+    lifespan=lifespan
 )
 
 logger, tracer = init_fastapi_observability(app, "api-gateway")
+
+
+def get_healthy_catalog_candidates() -> List[str]:
+    now = time.time()
+    healthy = [u for u in CATALOG_URLS if CATALOG_UNHEALTHY_UNTIL.get(u, 0) <= now]
+    if not healthy:
+        healthy = list(CATALOG_URLS)
+    primary = next(CATALOG_INSTANCES)
+    if primary in healthy:
+        return [primary] + [u for u in healthy if u != primary]
+    return healthy
 
 
 @app.middleware("http")
@@ -111,21 +137,20 @@ async def forward_request(request: Request, target_base_url: str, target_path: s
     body = await request.body()
     logger.info(f"Forwarding {request.method} {target_path} -> {target_base_url}")
 
-    async with httpx.AsyncClient() as client:
-        try:
-            proxy_res = await client.request(
-                method=request.method,
-                url=url,
-                headers=headers,
-                content=body,
-                timeout=10.0
-            )
-            excluded_headers = {"content-encoding", "content-length", "transfer-encoding", "connection"}
-            res_headers = {k: v for k, v in proxy_res.headers.items() if k.lower() not in excluded_headers}
-            return Response(content=proxy_res.content, status_code=proxy_res.status_code, headers=res_headers)
-        except httpx.RequestError as exc:
-            logger.error(f"Upstream connection error to {url}: {exc}")
-            return JSONResponse(status_code=502, content={"detail": f"Ошибка связи с внутренним сервисом: {exc}"})
+    client: httpx.AsyncClient = request.app.state.http_client
+    try:
+        proxy_res = await client.request(
+            method=request.method,
+            url=url,
+            headers=headers,
+            content=body
+        )
+        excluded_headers = {"content-encoding", "content-length", "transfer-encoding", "connection"}
+        res_headers = {k: v for k, v in proxy_res.headers.items() if k.lower() not in excluded_headers}
+        return Response(content=proxy_res.content, status_code=proxy_res.status_code, headers=res_headers)
+    except httpx.RequestError as exc:
+        logger.error(f"Upstream connection error to {url}: {exc}")
+        return JSONResponse(status_code=502, content={"detail": f"Ошибка связи с внутренним сервисом: {exc}"})
 
 
 @app.api_route("/auth/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
@@ -136,7 +161,7 @@ async def proxy_auth(path: str, request: Request):
 @app.api_route("/api/catalog/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
 async def proxy_catalog(path: str, request: Request):
     if path in ("docs", "openapi.json"):
-        target_instance = next(CATALOG_INSTANCES)
+        target_instance = get_healthy_catalog_candidates()[0]
         return await forward_request(request, target_instance, f"/api/catalog/{path}")
 
     try:
@@ -145,8 +170,18 @@ async def proxy_catalog(path: str, request: Request):
         logger.error(f"JWT validation failed for catalog: {err}")
         return JSONResponse(status_code=401, content={"detail": str(err)})
 
-    target_instance = next(CATALOG_INSTANCES)
-    return await forward_request(request, target_instance, f"/api/catalog/{path}", extra_headers=user_headers)
+    candidates = get_healthy_catalog_candidates()
+    last_response = None
+    for idx, instance_url in enumerate(candidates):
+        res = await forward_request(request, instance_url, f"/api/catalog/{path}", extra_headers=user_headers)
+        if res.status_code != 502:
+            return res
+        CATALOG_UNHEALTHY_UNTIL[instance_url] = time.time() + 10.0
+        last_response = res
+        if idx < len(candidates) - 1:
+            logger.warning(f"Instance {instance_url} unavailable, switching to backup...")
+
+    return last_response
 
 
 @app.api_route("/orders{path:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
