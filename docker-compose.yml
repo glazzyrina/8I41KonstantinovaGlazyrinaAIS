@@ -8,6 +8,11 @@ services:
     ports:
       - "8500:8500"
     command: "agent -dev -client=0.0.0.0"
+    healthcheck:
+      test: ["CMD", "consul", "members"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - main_network
 
@@ -20,14 +25,14 @@ services:
     environment:
       - INSTANCE_NAME=auth-service-1
       - PORT=8000
-      - JWT_SECRET=super-secret-jwt-key-from-env-2026
+      - JWT_SECRET=${JWT_SECRET}
     depends_on:
-      - consul
+      consul:
+        condition: service_healthy
     networks:
       - main_network
     volumes:
       - ./observability.py:/app/observability.py
-
 
   # Первый инстанс каталога товаров
   catalog-1:
@@ -39,7 +44,8 @@ services:
       - INSTANCE_NAME=catalog-1
       - PORT=8000
     depends_on:
-      - consul
+      consul:
+        condition: service_healthy
     networks:
       - main_network
     volumes:
@@ -55,7 +61,8 @@ services:
       - INSTANCE_NAME=catalog-2
       - PORT=8000
     depends_on:
-      - consul
+      consul:
+        condition: service_healthy
     networks:
       - main_network
     volumes:
@@ -74,10 +81,14 @@ services:
       - PORT=8000
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
     depends_on:
-      - rabbitmq
-      - kafka
-      - payment-service
-      - jaeger
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      payment-service:
+        condition: service_started
+      jaeger:
+        condition: service_started
     networks:
       - main_network
     volumes:
@@ -92,7 +103,9 @@ services:
     ports:
       - "8085:8000"
     environment:
-      - JWT_SECRET=super-secret-jwt-key-from-env-2026
+      - JWT_SECRET=${JWT_SECRET}
+      - GENERAL_LIMIT=${GENERAL_LIMIT}
+      - LOGIN_LIMIT=${LOGIN_LIMIT}
     depends_on:
       - auth
       - catalog-1
@@ -102,7 +115,6 @@ services:
       - main_network
     volumes:
       - ./observability.py:/app/observability.py
-
 
   # Микросервис оплаты (gRPC + Prometheus metrics на порту 8001)
   payment-service:
@@ -119,27 +131,36 @@ services:
     volumes:
       - ./observability.py:/app/observability.py
 
+  # Сервис уведомлений
   notification-service:
     build: ./notification_service
     container_name: notification-service
     environment:
       - PYTHONUNBUFFERED=1
     depends_on:
-      - rabbitmq
+      rabbitmq:
+        condition: service_healthy
     networks:
       - main_network
     volumes:
       - ./observability.py:/app/observability.py
 
+  # Zookeeper для Kafka
   zookeeper:
     image: confluentinc/cp-zookeeper:7.3.0
     container_name: zookeeper
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
+    healthcheck:
+      test: ["CMD", "cub", "zk-ready", "localhost:2181", "5"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
     networks:
       - main_network
 
+  # Брокер сообщений Kafka
   kafka:
     image: confluentinc/cp-kafka:7.3.0
     container_name: kafka
@@ -154,11 +175,18 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
     depends_on:
-      - zookeeper
+      zookeeper:
+        condition: service_healthy
     networks:
       - main_network
 
+  # Веб-интерфейс Kafka UI
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
     container_name: kafka-ui
@@ -168,10 +196,12 @@ services:
       - KAFKA_CLUSTERS_0_NAME=local
       - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:29092
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
     networks:
       - main_network
 
+  # Сервис аналитики (CQRS / Event Sourcing)
   analytics_service:
     build:
       context: ./analytics_service
@@ -182,12 +212,14 @@ services:
     environment:
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
     networks:
       - main_network
     volumes:
       - ./observability.py:/app/observability.py
 
+  # GraphQL шлюз
   graphql-gateway:
     build:
       context: ./graphql_gateway
@@ -214,6 +246,7 @@ services:
     networks:
       - main_network
 
+  # Брокер сообщений RabbitMQ
   rabbitmq:
     image: rabbitmq:3-management
     container_name: rabbitmq
@@ -221,13 +254,18 @@ services:
       - "5672:5672"
       - "15672:15672"
     environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     networks:
       - main_network
-  
+
   # Централизованное хранилище логов Loki
   loki:
     image: grafana/loki:2.9.0
@@ -257,8 +295,8 @@ services:
     image: jaegertracing/all-in-one:1.50
     container_name: jaeger
     ports:
-      - "16686:16686" # Web UI Jaeger
-      - "4318:4318"   # Прием трейсов по OTLP HTTP
+      - "16686:16686"
+      - "4318:4318"
     environment:
       - COLLECTOR_OTLP_ENABLED=true
     networks:
@@ -282,18 +320,21 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_USER=${GF_SECURITY_ADMIN_USER}
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_SECURITY_ADMIN_PASSWORD}
     depends_on:
       - prometheus
       - loki
       - jaeger
     networks:
       - main_network
+    volumes:
+      - grafana_data:/var/lib/grafana
 
 
 volumes:
   rabbitmq_data:
+  grafana_data:
 
 networks:
   main_network:

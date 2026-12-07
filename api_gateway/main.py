@@ -13,8 +13,8 @@ JWT_SECRET = os.getenv("JWT_SECRET", "change-me-in-docker-compose-secret-key")
 JWT_ALGORITHM = "HS256"
 
 WINDOW_SECONDS = 15 * 60
-GENERAL_LIMIT = 100
-LOGIN_LIMIT = 5
+GENERAL_LIMIT = int(os.getenv("GENERAL_LIMIT", "100000"))
+LOGIN_LIMIT = int(os.getenv("LOGIN_LIMIT", "100000"))
 
 rate_limit_store: Dict[Tuple[str, str], List[float]] = {}
 
