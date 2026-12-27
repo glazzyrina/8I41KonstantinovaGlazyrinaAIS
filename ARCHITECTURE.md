@@ -1,33 +1,42 @@
-# Архитектура системы
+# Архитектура системы «Маркетплейс техники»
 
-## Архитектурная схема
+## 1. Архитектурная схема (C4 Container Diagram)
 
 ```mermaid
-graph LR
+flowchart LR
     Client[Клиент / Swagger / k6] --> Nginx[Nginx :8080]
     Nginx --> Gateway[API Gateway :8085]
+    Nginx --> GraphQL[GraphQL Gateway :8000]
 
     Gateway -->|HTTP + JWT| Auth[Auth Service :8000]
-    Gateway -->|HTTP Round-Robin| Catalog1[Catalog-1 :8000]
-    Gateway -->|HTTP Round-Robin| Catalog2[Catalog-2 :8000]
-    Gateway -->|HTTP| Order[Order Service :8000]
-    Gateway -->|GraphQL| GraphQL[GraphQL Gateway :8000]
+    Gateway -->|HTTP + Circuit Breaker| Catalog1[Catalog-1 :8000]
+    Gateway -->|HTTP + Circuit Breaker| Catalog2[Catalog-2 :8000]
+    Gateway -->|HTTP| Order[Order Service :8081]
+    Gateway -->|HTTP| Inventory[Inventory Service :8000]
+    Gateway -->|HTTP| Review[Review Service :8000]
+    Gateway -->|GraphQL| GraphQL
+
+    GraphQL -.->|HTTP| Catalog1
+    GraphQL -.->|HTTP| Inventory
+    GraphQL -.->|HTTP| Review
+    GraphQL -.->|HTTP| Order
 
     Order -->|gRPC :50051| Payment[Payment Service :8001]
     Order -->|AMQP| RabbitMQ[(RabbitMQ :5672)]
-    RabbitMQ --> Notification[Notification Service :8000]
+    RabbitMQ -->|Consume| Notification[Notification Service :8000]
 
-    Order -->|events| Kafka[(Kafka :29092)]
-    Kafka --> Analytics[Analytics Service :8000]
+    Order -->|orders-events| Kafka[(Apache Kafka :29092)]
+    Kafka -->|Consume| Inventory
+    Kafka -->|Consume| Analytics[Analytics Service :8006]
 
-    Auth -.->|register| Consul[(Consul :8500)]
-    Catalog1 -.->|register| Consul
-    Catalog2 -.->|register| Consul
+    Auth -.->|Register| Consul[(Consul :8500)]
+    Catalog1 -.->|Register| Consul
+    Catalog2 -.->|Register| Consul
+    Inventory -.->|Register| Consul
+    Review -.->|Register| Consul
 
-    Promtail[Promtail] -->|logs| Loki[(Loki :3100)]
-    Prometheus[(Prometheus :9090)] -->|scrape /metrics| Gateway
-    Prometheus -->|scrape /metrics| Order
-    Prometheus -->|scrape /metrics| Payment
+    Promtail[Promtail] -->|Logs| Loki[(Loki :3100)]
+    Prometheus[(Prometheus :9090)] -->|Scrape /metrics| BusinessGroup[Все 10 микросервисов]
     Grafana[Grafana :3000] --> Prometheus
     Grafana --> Loki
     Grafana --> Jaeger[(Jaeger :16686)]
@@ -35,28 +44,26 @@ graph LR
 
 ---
 
-## Описание сервисов
+## 2. Описание 10 микросервисов
 
-| Сервис | Зона ответственности | Порт | Технологии |
-| :--- | :--- | :--- | :--- |
-| **Nginx** | Входной reverse-proxy и балансировка внешнего трафика | `8080` (внутр. `80`) | Nginx Alpine |
-| **API Gateway** | Единая точка входа, валидация JWT, RBAC-заголовки, Rate Limiting, балансировка на реплики Catalog | `8085` (внутр. `8000`) | Python, FastAPI, HTTPX, PyJWT |
-| **Auth Service** | Регистрация и аутентификация пользователей, хеширование паролей, выпуск JWT-токенов | `8000` | Python, FastAPI, Passlib (bcrypt), PyJWT |
-| **Catalog Service** | CRUD-операции с каталогом товаров (запущен в 2 репликах `catalog-1` и `catalog-2` для отказоустойчивости) | `8000` | Python, FastAPI, Pydantic |
-| **Order Service** | Управление заказами (CQRS + Event Sourcing), координация оплаты по gRPC и публикация событий | `8081` (внутр. `8000`) | Python, FastAPI, AIOKafka, gRPC, Pika |
-| **Payment Service** | Проверка и проведение платежей по gRPC, отдача метрик Prometheus | `8001` (metrics), `50051` (gRPC) | Python, gRPC, Protobuf, Prometheus Client |
-| **Notification Service** | Асинхронная отправка уведомлений клиентам об оплате или отмене заказа | `8000` | Python, FastAPI, Pika (RabbitMQ) |
-| **Analytics Service** | Построение Read-модели аналитики (выручка, средний чек, статистика статусов) по событиям из Kafka | `8006` (внутр. `8000`) | Python, FastAPI, AIOKafka |
-| **GraphQL Gateway** | Агрегация данных каталога и заказов в едином GraphQL API | `8000` | Python, FastAPI, GraphQL |
-| **Consul** | Service Discovery — реестр микросервисов и контроль их доступности | `8500` | HashiCorp Consul |
-| **Kafka & Zookeeper** | Распределённый брокер событий для Event Sourcing и асинхронной аналитики | `9092`, `8088` (Kafka UI) | Confluent Kafka, Zookeeper |
-| **RabbitMQ** | Брокер очередей сообщений для гарантированной доставки уведомлений | `5672`, `15672` (UI) | RabbitMQ 3 Management |
-| **Observability Stack** | Сбор метрик, централизованное JSON-логирование, распределённая трассировка и визуализация | `9090`, `3000`, `16686`, `3100` | Prometheus, Grafana, Jaeger, Loki, Promtail |
+| № | Сервис | Контейнер(ы) | Порт | Зона ответственности | Технологии |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **1** | **API Gateway** | `api-gateway` | `8085` (`8000`) | Единая точка входа, валидация JWT (`HS256`), RBAC-заголовки, Rate Limiting, Retry, Circuit Breaker и пул соединений | Python, FastAPI, HTTPX, PyJWT |
+| **2** | **Auth Service** | `auth` | `8000` | Регистрация и аутентификация пользователей, хеширование паролей (`bcrypt`), выпуск JWT-токенов | Python, FastAPI, Passlib, PyJWT |
+| **3** | **Catalog Service** | `catalog-1`, `catalog-2` | `8000` | CRUD-операции с каталогом техники с пагинацией и RBAC (запущен в 2 репликах для отказоустойчивости) | Python, FastAPI, Pydantic |
+| **4** | **Order Service** | `order-service` | `8081` (`8000`) | Управление заказами по паттернам CQRS и Event Sourcing, координация оплаты по gRPC и публикация событий | Python, FastAPI, AIOKafka, gRPC, Pika |
+| **5** | **Payment Service** | `payment-service` | `8001` (metrics), `50051` (gRPC) | Синхронная проверка и проведение платежей по протоколу gRPC, имитация сбоев шлюза | Python, gRPC, Protobuf, Prometheus Client |
+| **6** | **Inventory Service** | `inventory-service` | `8000` | Учёт складских остатков техники, автоматическое резервирование (`OrderCreated`) и компенсация (`OrderCancelled`) | Python, FastAPI, AIOKafka, HTTPX |
+| **7** | **Review Service** | `review-service` | `8000` | Публикация отзывов покупателей (1–5 звёзд) и динамический расчёт среднего рейтинга техники | Python, FastAPI, Pydantic, HTTPX |
+| **8** | **Notification Service** | `notification-service` | `8000` | Асинхронная отправка уведомлений покупателям об оплате или отмене заказа из очередей RabbitMQ | Python, FastAPI, Pika (RabbitMQ) |
+| **9** | **Analytics Service** | `analytics_service` | `8006` (`8000`) | Построение Read-проекции аналитики (выручка, средний чек, статистика статусов) из событий Kafka | Python, FastAPI, AIOKafka |
+| **10** | **GraphQL Gateway** | `graphql-gateway` | `8000` | Агрегация данных из Catalog, Inventory, Review и Order сервисов (API Composition + DataLoader) | Python, FastAPI, Strawberry GraphQL |
 
 ---
 
-## Отказоустойчивость и надёжность
+## 3. Инфраструктура и ключевые паттерны
 
-* **Горизонтальное масштабирование:** Сервис каталога работает в двух экземплярах (`catalog-1`, `catalog-2`) с балансировкой запросов на уровне `API Gateway`. При отказе одного из инстансов система продолжает обрабатывать запросы без потери доступности.
-* **Контроль порядка запуска:** В `docker-compose.yml` настроены проверки состояния (`healthcheck`) для `consul`, `rabbitmq`, `zookeeper` и `kafka`, а зависимые сервисы запускаются строго после их готовности (`condition: service_healthy`).
-* **Сквозная трассировка:** Все микросервисы используют единый модуль `observability.py` с передачей контекста W3C `traceparent` через HTTP, gRPC и RabbitMQ.
+* **Входная балансировка и шлюз:** `Nginx` (`:8080`) распределяет внешний трафик на `API Gateway` (`:8085`) и `GraphQL Gateway`.
+* **Отказоустойчивость (Circuit Breaker & Retry):** `API Gateway` использует пул постоянных HTTP-соединений, автоматически повторяет запрос на резервный инстанс каталога при сбое и временно исключает недоступный узел из ротации.
+* **Хореографическая Saga (Kafka + RabbitMQ):** при создании заказа `Inventory Service` резервирует технику на складе по событию `OrderCreated` из топика `orders-events`, а при отмене (`OrderCancelled`) выполняет компенсирующий возврат остатков.
+* **Сквозная наблюдаемость (Observability):** все сервисы подключены к модулю `observability.py`, обеспечивающему передачу контекста трассировки W3C `traceparent` в `Jaeger`, экспорт метрик в `Prometheus` и сбор JSON-логов через `Promtail` в `Loki`.

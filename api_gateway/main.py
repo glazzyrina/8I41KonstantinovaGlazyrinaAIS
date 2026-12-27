@@ -25,6 +25,10 @@ CATALOG_INSTANCES = itertools.cycle(CATALOG_URLS)
 CATALOG_UNHEALTHY_UNTIL: Dict[str, float] = {}
 ORDER_SERVICE_URL = "http://order-service:8000"
 
+INVENTORY_SERVICE_URL = "http://inventory-service:8000"
+REVIEW_SERVICE_URL = "http://review-service:8000"
+GRAPHQL_GATEWAY_URL = "http://graphql-gateway:8000"
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -196,3 +200,23 @@ async def proxy_orders(path: str, request: Request):
         return JSONResponse(status_code=401, content={"detail": str(err)})
 
     return await forward_request(request, ORDER_SERVICE_URL, f"/orders{path}", extra_headers=user_headers)
+
+@app.api_route("/api/inventory{path:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
+async def proxy_inventory(path: str, request: Request):
+    try:
+        user_headers = validate_jwt_and_extract_headers(request)
+    except ValueError as err:
+        return JSONResponse(status_code=401, content={"detail": str(err)})
+    return await forward_request(request, INVENTORY_SERVICE_URL, f"/api/inventory{path}", extra_headers=user_headers)
+
+@app.api_route("/api/reviews{path:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
+async def proxy_reviews(path: str, request: Request):
+    try:
+        user_headers = validate_jwt_and_extract_headers(request)
+    except ValueError as err:
+        return JSONResponse(status_code=401, content={"detail": str(err)})
+    return await forward_request(request, REVIEW_SERVICE_URL, f"/api/reviews{path}", extra_headers=user_headers)
+
+@app.api_route("/graphql", methods=["GET", "POST", "OPTIONS"])
+async def proxy_graphql(request: Request):
+    return await forward_request(request, GRAPHQL_GATEWAY_URL, "/graphql")

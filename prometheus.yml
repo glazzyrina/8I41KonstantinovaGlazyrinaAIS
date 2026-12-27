@@ -29,3 +29,11 @@ scrape_configs:
   - job_name: 'analytics-service'
     static_configs:
       - targets: ['analytics_service:8000']
+
+  - job_name: 'inventory-service'
+    static_configs:
+      - targets: ['inventory-service:8000']
+
+  - job_name: 'review-service'
+    static_configs:
+      - targets: ['review-service:8000']

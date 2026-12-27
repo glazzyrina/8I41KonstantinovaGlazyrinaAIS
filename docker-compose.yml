@@ -111,6 +111,8 @@ services:
       - catalog-1
       - catalog-2
       - order-service
+      - inventory-service
+      - review-service
     networks:
       - main_network
     volumes:
@@ -139,6 +141,41 @@ services:
       - PYTHONUNBUFFERED=1
     depends_on:
       rabbitmq:
+        condition: service_healthy
+    networks:
+      - main_network
+    volumes:
+      - ./observability.py:/app/observability.py
+
+  inventory-service:
+    build:
+      context: ./inventory_service
+      dockerfile: Dockerfile
+    container_name: inventory-service
+    environment:
+      - INSTANCE_NAME=inventory-service-1
+      - PORT=8000
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+    depends_on:
+      consul:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    networks:
+      - main_network
+    volumes:
+      - ./observability.py:/app/observability.py
+
+  review-service:
+    build:
+      context: ./review_service
+      dockerfile: Dockerfile
+    container_name: review-service
+    environment:
+      - INSTANCE_NAME=review-service-1
+      - PORT=8000
+    depends_on:
+      consul:
         condition: service_healthy
     networks:
       - main_network

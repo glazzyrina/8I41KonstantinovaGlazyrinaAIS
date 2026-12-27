@@ -1,106 +1,192 @@
 import os
-from typing import List, Dict
+from typing import List, Optional
 import strawberry
 from strawberry.fastapi import GraphQLRouter
 from strawberry.dataloader import DataLoader
 from fastapi import FastAPI
 import httpx
 
-# =====================================================================
-# ЛАБОРАТОРНАЯ РАБОТА №3: Центральный GraphQL Gateway и шаблоны агрегации
-# =====================================================================
+CATALOG_URL = "http://catalog-1:8000"
+INVENTORY_URL = "http://inventory-service:8000"
+REVIEW_URL = "http://review-service:8000"
+ORDER_URL = "http://order-service:8000"
 
-# Сначала объявляем базовый тип продукта, чтобы он был доступен остальным
-@strawberry.type(description="Подробная информация о товаре из Catalog-service")
+INTERNAL_HEADERS = {"X-User-Role": "user", "X-User-Id": "graphql-gateway"}
+
+
+@strawberry.type(description="Информация о товаре из Catalog Service")
 class ProductType:
-    id: strawberry.ID = strawberry.field(description="Уникальный идентификатор товара")
-    name: str = strawberry.field(description="Наименование товара")
-    price: float = strawberry.field(description="Стоимость товара")
+    id: strawberry.ID
+    name: str
+    price: float
 
 
-# Базовая функция-загрузчик для борьбы с проблемой N+1 (Паттерн DataLoader)
+@strawberry.type(description="Складские остатки из Inventory Service")
+class InventoryType:
+    product_id: int
+    available_qty: int
+    reserved_qty: int
+
+
+@strawberry.type(description="Отзыв покупателя из Review Service")
+class ReviewType:
+    review_id: str
+    user_id: str
+    rating: int
+    comment: str
+    created_at: str
+
+
+@strawberry.type(description="Агрегированная карточка товара (Catalog + Inventory + Reviews)")
+class ProductFullCardType:
+    id: strawberry.ID
+    name: str
+    price: float
+    available_qty: int
+    reserved_qty: int
+    average_rating: float
+    reviews_count: int
+    reviews: List[ReviewType]
+
+
 async def load_products_by_ids(keys: List[int]) -> List[ProductType]:
-    """
-    Пакетный загрузчик: принимает список ID товаров, делает ОДИН запрос 
-    к REST API Catalog и возвращает сопоставленные данные.
-    """
+    """Пакетный загрузчик (DataLoader) для предотвращения проблемы N+1."""
     async with httpx.AsyncClient() as client:
-        # Убрали try-except, чтобы в логах Docker сразу увидеть точную ошибку, если она будет
-        response = await client.get("http://nginx:80/api/catalog/products?limit=100", timeout=3.0)
-        catalog_data = response.json()
-        
-        # Гарантируем приведение ID к типу int для точного совпадения ключей
-        products_map = {int(p["id"]): p for p in catalog_data.get("products", [])}
-        
+        try:
+            response = await client.get(
+                f"{CATALOG_URL}/api/catalog/products?limit=100",
+                headers=INTERNAL_HEADERS,
+                timeout=3.0
+            )
+            catalog_data = response.json()
+            products_map = {int(p["id"]): p for p in catalog_data.get("products", [])}
+        except Exception:
+            products_map = {}
+
         result = []
         for product_id in keys:
-            # Принудительно конвертируем и ключ в int
             search_key = int(product_id)
             if search_key in products_map:
                 p = products_map[search_key]
-                result.append(ProductType(id=str(p["id"]), name=p["name"], price=p["price"]))
+                result.append(ProductType(id=strawberry.ID(str(p["id"])), name=p["name"], price=p["price"]))
             else:
-                result.append(ProductType(id=str(product_id), name=f"Product {product_id} not found in DB", price=0.0))
+                result.append(ProductType(id=strawberry.ID(str(product_id)), name=f"Product {product_id} not found", price=0.0))
         return result
-
 
 
 product_loader = DataLoader(load_fn=load_products_by_ids)
 
 
-
-@strawberry.type(description="Элемент заказа, связывающий количество и объект товара")
+@strawberry.type(description="Позиция заказа")
 class OrderItemType:
-    quantity: int = strawberry.field(description="Количество единиц товара в позиции")
-    product_id: strawberry.Private[int] # Внутреннее скрытое поле для ID товара
+    qty: int
+    product_id: strawberry.Private[int]
 
-    @strawberry.field(description="Оптимизированный резолвер: использует DataLoader для предотвращения проблемы N+1")
+    @strawberry.field(description="Загрузка товара через DataLoader (решение N+1)")
     async def product(self) -> ProductType:
-        # Отправляем ID в пакетный загрузчик
         return await product_loader.load(self.product_id)
 
 
-@strawberry.type(description="Полная агрегированная структура заказа пользователя")
+@strawberry.type(description="Агрегированный заказ пользователя из Order Service")
 class OrderType:
-    id: strawberry.ID = strawberry.field(description="Уникальный идентификатор заказа")
-    userId: strawberry.ID = strawberry.field(description="Идентификатор покупателя")
-    createdAt: str = strawberry.field(description="Дата и время оформления заказа")
-    items: List[OrderItemType] = strawberry.field(description="Список позиций в данном заказе")
+    order_id: strawberry.ID
+    status: str
+    total_amount: float
+    updated_at: str
+    items: List[OrderItemType]
 
 
 @strawberry.type
 class Query:
-    @strawberry.field(description="Получить список всех заказов конкретного пользователя по его userId")
-    async def ordersByUserId(self, userId: strawberry.ID) -> List[OrderType]:
+    @strawberry.field(description="Агрегированная карточка товара: каталог + остатки на складе + отзывы и рейтинг")
+    async def productDetails(self, productId: int) -> Optional[ProductFullCardType]:
+        async with httpx.AsyncClient() as client:
+            cat_res = await client.get(
+                f"{CATALOG_URL}/api/catalog/products/{productId}",
+                headers=INTERNAL_HEADERS,
+                timeout=3.0
+            )
+            if cat_res.status_code != 200:
+                return None
+            cat_data = cat_res.json()
+
+            # Запрос остатков из Inventory Service
+            available_qty, reserved_qty = 0, 0
+            try:
+                inv_res = await client.get(f"{INVENTORY_URL}/api/inventory/{productId}", timeout=3.0)
+                if inv_res.status_code == 200:
+                    inv_data = inv_res.json()
+                    available_qty = inv_data.get("available_qty", 0)
+                    reserved_qty = inv_data.get("reserved_qty", 0)
+            except Exception:
+                pass
+
+            # Запрос отзывов и рейтинга из Review Service
+            avg_rating, reviews_count, reviews_list = 0.0, 0, []
+            try:
+                rev_res = await client.get(f"{REVIEW_URL}/api/reviews/product/{productId}", timeout=3.0)
+                if rev_res.status_code == 200:
+                    rev_data = rev_res.json()
+                    avg_rating = rev_data.get("average_rating", 0.0)
+                    reviews_count = rev_data.get("reviews_count", 0)
+                    reviews_list = [
+                        ReviewType(
+                            review_id=r["review_id"],
+                            user_id=r["user_id"],
+                            rating=r["rating"],
+                            comment=r["comment"],
+                            created_at=r["created_at"]
+                        )
+                        for r in rev_data.get("reviews", [])
+                    ]
+            except Exception:
+                pass
+
+            return ProductFullCardType(
+                id=strawberry.ID(str(cat_data["id"])),
+                name=cat_data["name"],
+                price=cat_data["price"],
+                available_qty=available_qty,
+                reserved_qty=reserved_qty,
+                average_rating=avg_rating,
+                reviews_count=reviews_count,
+                reviews=reviews_list
+            )
+
+    @strawberry.field(description="Получить детали заказа по orderId с подгрузкой товаров через DataLoader")
+    async def orderById(self, orderId: strawberry.ID) -> Optional[OrderType]:
         async with httpx.AsyncClient() as client:
             try:
-                response = await client.get(f"http://order-service:8000/api/orders?userId={userId}", timeout=3.0)
-                if response.status_code != 200:
-                    return []
-                orders_data = response.json()
+                res = await client.get(
+                    f"{ORDER_URL}/orders/{orderId}",
+                    headers=INTERNAL_HEADERS,
+                    timeout=3.0
+                )
+                if res.status_code != 200:
+                    return None
+                data = res.json()
             except Exception:
-                return []
-            
-            result = []
-            for order in orders_data:
-                graphql_items = [
-                    OrderItemType(quantity=item["quantity"], product_id=item["product_id"])
-                    for item in order["items"]
-                ]
-                result.append(OrderType(
-                    id=strawberry.ID(order["id"]),
-                    userId=strawberry.ID(order["userId"]),
-                    createdAt=order["createdAt"],
-                    items=graphql_items
-                ))
-            return result
+                return None
+
+            items = [
+                OrderItemType(qty=item.get("qty", 1), product_id=int(item["product_id"]))
+                for item in data.get("items", [])
+            ]
+            return OrderType(
+                order_id=strawberry.ID(data["order_id"]),
+                status=data["status"],
+                total_amount=data["total_amount"],
+                updated_at=data["updated_at"],
+                items=items
+            )
+
 
 schema = strawberry.Schema(query=Query)
 graphql_app = GraphQLRouter(schema)
 
 app = FastAPI(
-    title="Order Service",
-    version="3.0.0",
-    description="Микросервис управления заказами для GraphQL агрегации"
+    title="GraphQL Gateway",
+    version="4.0.0",
+    description="Шлюз агрегации данных (API Composition) из Catalog, Inventory, Review и Order сервисов"
 )
 app.include_router(graphql_app, prefix="/graphql")

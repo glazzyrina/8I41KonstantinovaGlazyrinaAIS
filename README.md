@@ -1,18 +1,18 @@
-# Микросервисная платформа интернет-магазина
+# Микросервисный маркетплейс техники
 
-Распределённая микросервисная система, объединяющая бизнес-сервисы (Auth, Catalog, Order, Payment, Notification, Analytics), API Gateway, балансировщик Nginx, Service Discovery (Consul), брокеры сообщений (Kafka, RabbitMQ) и полный стек наблюдаемости (Prometheus, Grafana, Jaeger, Loki, Promtail).
+Распределённая микросервисная платформа для поиска, резервирования и покупки компьютерной и цифровой техники, а также публикации отзывов. Система объединяет **10 микросервисов** (в 11 контейнерах), балансировщик Nginx, Service Discovery (Consul), брокеры сообщений (Apache Kafka, RabbitMQ) и полный стек наблюдаемости (Prometheus, Grafana, Jaeger, Loki, Promtail).
 
 ---
 
 ## 1. Инструкция по запуску
 
-1. Клонируйте репозиторий и перейдите в папку проекта:
+1. Клонируйте репозиторий и перейдите в директорию проекта:
    ```bash
    git clone https://github.com
    cd 8I41KonstantinovaGlazyrinaAIS
    ```
 
-2. Убедитесь, что в корне проекта создан файл `.env` с переменными окружения:
+2. Убедитесь, что в корне проекта присутствует файл `.env` со следующими переменными окружения:
    ```env
    JWT_SECRET=super-secret-jwt-key-from-env-2026
    RABBITMQ_DEFAULT_USER=guest
@@ -23,38 +23,44 @@
    LOGIN_LIMIT=100000
    ```
 
-3. Запустите всю инфраструктуру и микросервисы одной командой:
+3. Запустите всю инфраструктуру и 10 микросервисов одной командой:
    ```bash
    docker-compose up --build -d
    ```
 
-4. Проверьте статус контейнеров (инфраструктурные сервисы должны иметь статус `healthy`):
+4. Проверьте статус контейнеров (инфраструктурные узлы должны иметь статус `healthy`):
    ```bash
    docker-compose ps
    ```
 
 ---
 
-## Описание API и веб-интерфейсов
+## 2. Описание API и веб-интерфейсов
 
-### Документация Swagger / OpenAPI
-* **API Gateway (единая точка входа):** `http://localhost:8085/docs`
-* **Order Service (прямой доступ):** `http://localhost:8081/docs`
+### Документация Swagger / OpenAPI и GraphQL
+* **API Gateway (Swagger UI):** `http://localhost:8085/docs`
+* **Order Service (Swagger UI):** `http://localhost:8081/docs`
+* **GraphQL Playground (через Nginx / Gateway):** `http://localhost:8080/graphql` и `http://localhost:8085/graphql`
 
 ### Ключевые эндпоинты (через API Gateway `http://localhost:8085`)
 
 | Метод | Эндпоинт | Доступ | Описание |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/auth/register` | Публичный | Регистрация нового пользователя (`email`, `password`, `role`) |
-| `POST` | `/auth/login` | Публичный | Аутентификация и получение JWT-токена |
+| `POST` | `/auth/login` | Публичный | Аутентификация и получение JWT-токена (`HS256`) |
 | `GET` | `/auth/me` | JWT (`user`, `admin`) | Получение информации о текущем пользователе |
-| `GET` | `/api/catalog/products` | JWT (`user`, `admin`) | Получение списка товаров с пагинацией |
-| `POST` | `/api/catalog/products` | JWT (`admin`) | Добавление нового товара в каталог |
-| `POST` | `/orders` | JWT (`user`, `admin`) | Создание нового заказа (Event Sourcing / Kafka) |
+| `GET` | `/api/catalog/products` | JWT (`user`, `admin`) | Получение списка техники с пагинацией |
+| `POST` | `/api/catalog/products` | JWT (`admin`) | Добавление новой позиции техники в каталог |
+| `GET` | `/api/inventory/{product_id}` | JWT (`user`, `admin`) | Проверка доступных и зарезервированных остатков на складе |
+| `POST` | `/api/inventory/restock` | JWT (`admin`) | Пополнение остатков техники на складе |
+| `GET` | `/api/reviews/product/{product_id}` | JWT (`user`, `admin`) | Получение списка отзывов и среднего рейтинга товара |
+| `POST` | `/api/reviews` | JWT (`user`, `admin`) | Публикация отзыва и оценки (1–5 звёзд) на товар |
+| `POST` | `/orders` | JWT (`user`, `admin`) | Создание нового заказа (Event Sourcing + Saga в Kafka) |
 | `POST` | `/orders/{order_id}/pay` | JWT (`user`, `admin`) | Оплата заказа (gRPC вызов Payment Service + RabbitMQ) |
-| `POST` | `/orders/{order_id}/cancel` | JWT (`user`, `admin`) | Отмена неоплаченного заказа |
+| `POST` | `/orders/{order_id}/cancel` | JWT (`user`, `admin`) | Отмена заказа с возвратом резерва на склад |
 | `GET` | `/orders/{order_id}` | JWT (`user`, `admin`) | Получение актуального состояния заказа из Read Model |
-| `GET` | `http://localhost:8006/analytics/summary` | Публичный | Сводная аналитика по заказам и выручке |
+| `POST` | `/graphql` | Публичный | Агрегированные запросы (`productDetails`, `orderById`) |
+| `GET` | `http://localhost:8006/analytics/summary` | Публичный | Сводная аналитика по заказам, выручке и среднему чеку |
 
 ### Инструменты мониторинга и инфраструктуры
 * **Grafana (дашборды и логи):** `http://localhost:3000` (`admin` / `admin`)
@@ -66,16 +72,16 @@
 
 ---
 
-## Тестирование
+## 3. Тестирование
 
 ### Автоматический End-to-End (E2E) тест
-Скрипт `e2e_test.py` проходит полный пользовательский сценарий от регистрации до обновления статистики в аналитике:
+Скрипт `e2e_test.py` выполняет сквозной 9-шаговый сценарий по всем микросервисам: регистрация → получение JWT → просмотр каталога → проверка остатков склада → создание заказа → оплата по gRPC → проверка статуса `PAID` и списания резерва на складе → публикация отзыва → проверка обновления аналитики:
 ```bash
 python e2e_test.py
 ```
 
 ### Нагрузочное тестирование (k6)
-Сценарий `load_test.js` моделирует 2-минутный тест с ростом нагрузки до 60 виртуальных пользователей (логин → каталог → создание заказа):
+Сценарий `load_test.js` моделирует 2-минутный тест с ростом нагрузки до 60 виртуальных пользователей (логин → просмотр каталога → создание заказа):
 ```bash
 docker run --rm -i --network 8i41konstantinovaglazyrinaais_main_network -v "${PWD}:/scripts" grafana/k6 run /scripts/load_test.js
 ```
