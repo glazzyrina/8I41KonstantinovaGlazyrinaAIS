@@ -59,7 +59,13 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Review Service (Отзывы и рейтинги техники)", lifespan=lifespan)
+app = FastAPI(
+    title="Review Service (Отзывы и рейтинги техники)",
+    lifespan=lifespan,
+    docs_url="/api/reviews/docs",
+    openapi_url="/api/reviews/openapi.json"
+)
+
 logger, tracer = init_fastapi_observability(app, "review")
 
 

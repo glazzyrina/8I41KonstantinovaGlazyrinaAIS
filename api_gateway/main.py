@@ -201,6 +201,21 @@ async def proxy_orders(path: str, request: Request):
 
     return await forward_request(request, ORDER_SERVICE_URL, f"/orders{path}", extra_headers=user_headers)
 
+
+@app.api_route("/graphql", methods=["GET", "POST", "OPTIONS"])
+async def proxy_graphql(request: Request):
+    return await forward_request(request, GRAPHQL_GATEWAY_URL, "/graphql")
+
+@app.get("/api/inventory/docs")
+@app.get("/api/inventory/openapi.json")
+async def proxy_inventory_docs(request: Request):
+    return await forward_request(request, INVENTORY_SERVICE_URL, request.url.path)
+
+@app.get("/api/reviews/docs")
+@app.get("/api/reviews/openapi.json")
+async def proxy_reviews_docs(request: Request):
+    return await forward_request(request, REVIEW_SERVICE_URL, request.url.path)
+
 @app.api_route("/api/inventory{path:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
 async def proxy_inventory(path: str, request: Request):
     try:
@@ -216,7 +231,3 @@ async def proxy_reviews(path: str, request: Request):
     except ValueError as err:
         return JSONResponse(status_code=401, content={"detail": str(err)})
     return await forward_request(request, REVIEW_SERVICE_URL, f"/api/reviews{path}", extra_headers=user_headers)
-
-@app.api_route("/graphql", methods=["GET", "POST", "OPTIONS"])
-async def proxy_graphql(request: Request):
-    return await forward_request(request, GRAPHQL_GATEWAY_URL, "/graphql")

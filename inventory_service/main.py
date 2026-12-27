@@ -110,7 +110,13 @@ async def lifespan(app: FastAPI):
     worker_task.cancel()
 
 
-app = FastAPI(title="Inventory Service (Склад и резервирование техники)", lifespan=lifespan)
+app = FastAPI(
+    title="Inventory Service (Склад и резервирование техники)",
+    lifespan=lifespan,
+    docs_url="/api/inventory/docs",
+    openapi_url="/api/inventory/openapi.json"
+)
+
 logger, tracer = init_fastapi_observability(app, "inventory")
 
 
