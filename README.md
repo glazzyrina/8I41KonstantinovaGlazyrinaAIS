@@ -39,7 +39,11 @@
 
 ### Документация Swagger / OpenAPI и GraphQL
 * **API Gateway (Swagger UI):** `http://localhost:8085/docs`
-* **Order Service (Swagger UI):** `http://localhost:8081/docs`
+* **Auth Service (Swagger через Gateway):** `http://localhost:8085/auth/docs`
+* **Catalog Service (Swagger через Gateway):** `http://localhost:8085/api/catalog/docs`
+* **Inventory Service (Swagger через Gateway):** `http://localhost:8085/api/inventory/docs`
+* **Review Service (Swagger через Gateway):** `http://localhost:8085/api/reviews/docs`
+* **Order Service (Swagger прямой):** `http://localhost:8081/docs`
 * **GraphQL Playground (через Nginx / Gateway):** `http://localhost:8080/graphql` и `http://localhost:8085/graphql`
 
 ### Ключевые эндпоинты (через API Gateway `http://localhost:8085`)
